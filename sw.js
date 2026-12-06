@@ -1,5 +1,5 @@
 // Офлайн-кэш приложения. При изменении файлов увеличь VERSION.
-const VERSION = 'ritm-v4';
+const VERSION = 'ritm-v5';
 const SHELL = [
   './',
   'index.html',

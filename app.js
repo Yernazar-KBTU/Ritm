@@ -59,7 +59,7 @@
     ['today', 'Сегодня'],
     ['week', 'Неделя'],
     ['study', 'Учёба'],
-    ['exams', 'Экзамены'],
+    ['exams', 'Финал'],
     ['gym', 'Зал'],
     ['settings', 'Настройки']
   ];
@@ -77,7 +77,8 @@
       tasks: [],
       zones: [],
       exams: [],
-      seeded: []
+      seeded: [],
+      finalNotes: {}
     };
   }
   function normalize(d) {
@@ -100,7 +101,8 @@
       tasks: Array.isArray(d.tasks) ? d.tasks : [],
       zones: Array.isArray(d.zones) ? d.zones : [],
       exams: Array.isArray(d.exams) ? d.exams : [],
-      seeded: Array.isArray(d.seeded) ? d.seeded : []
+      seeded: Array.isArray(d.seeded) ? d.seeded : [],
+      finalNotes: d.finalNotes && typeof d.finalNotes === 'object' && !Array.isArray(d.finalNotes) ? d.finalNotes : {}
     };
   }
 
@@ -129,6 +131,14 @@
       if (!add.length) return;
       add.forEach((x) => { if (!data.exams.some((e) => e.id === x.id)) data.exams.push({ kind: 'Финал', note: '', ...x }); });
       data.seeded.push(sd.key);
+      changed = true;
+    });
+    // Записи раньше лежали в самом экзамене: переносим их в записи предмета.
+    data.exams.forEach((x) => {
+      if (!x.note || !x.course) return;
+      const k = String(x.course).toUpperCase();
+      data.finalNotes[k] = [data.finalNotes[k], x.note].filter(Boolean).join('\n\n');
+      x.note = '';
       changed = true;
     });
     if (changed) { data.updatedAt = Date.now(); writeLS(LS.data, data); }
@@ -321,16 +331,30 @@
     try {
       const all = await idbDo('readonly', (st) => st.getAll());
       files.list = (all || []).sort((a, b) => a.added - b.added);
+      // Файлы, сохранённые раньше к экзамену, переносим к его предмету.
+      const moved = [];
+      files.list.forEach((f) => {
+        if (String(f.exam).startsWith('course:')) return;
+        const x = data.exams.find((e) => e.id === f.exam);
+        if (x && x.course) { f.exam = `course:${String(x.course).toUpperCase()}`; moved.push(f); }
+      });
+      if (moved.length) await idbDo('readwrite', (st) => { moved.forEach((f) => st.put(f)); return null; });
     } catch (e) { files.failed = true; }
     files.ready = true;
     safeRerender();
     refreshModal();
   }
-  const filesFor = (examId) => files.list.filter((f) => f.exam === examId);
+  // Файлы предмета: сохранённые к предмету и (старые) к экзаменам этого предмета.
+  const filesFor = (code) => {
+    const k = String(code || '').toUpperCase();
+    const ids = new Set(data.exams.filter((x) => String(x.course || '').toUpperCase() === k).map((x) => x.id));
+    return files.list.filter((f) => f.exam === `course:${k}` || ids.has(f.exam));
+  };
   const isImg = (f) => /^image\//.test(f.type || '');
   const fileUrl = (f) => files.urls[f.id] || (files.urls[f.id] = URL.createObjectURL(f.blob));
   const fsize = (b) => (b >= 1048576 ? `${(b / 1048576).toFixed(1).replace('.', ',')} МБ` : `${Math.max(1, Math.round(b / 1024))} КБ`);
-  async function addFiles(examId, list) {
+  async function addFiles(code, list) {
+    const examId = `course:${String(code).toUpperCase()}`;
     const recs = [];
     for (const f of list) {
       // Сохраняем как обычный Blob: так надёжнее в Safari.
@@ -491,7 +515,9 @@
     tab: validTab(location.hash.slice(1)) ? location.hash.slice(1) : 'today',
     day: dayIdx(new Date()),
     date: iso(new Date()),
-    workout: null
+    workout: null,
+    finalTab: 'schedule',
+    finalCourse: null
   };
   function go(tab) {
     if (!validTab(tab)) return;
@@ -889,39 +915,120 @@
   // ---------------------------------------------------------------- экран: Экзамены
   function screenExams() {
     const list = examsSorted();
-    const nx = nextExam();
     const first = list[0], last = list[list.length - 1];
     const range = first && first.date && last.date ? `${parseIso(first.date).getDate()} ${MONTHS[parseIso(first.date).getMonth()]} — ${parseIso(last.date).getDate()} ${MONTHS[parseIso(last.date).getMonth()]}` : '';
+    const sub = ui.finalTab === 'files' ? finalFiles() : finalSchedule(list);
+    return `
+      <header class="page-head">
+        <div><h1>Финал</h1><div class="page-sub">${list.length ? `${list.length} ${plural(list.length, 'экзамен', 'экзамена', 'экзаменов')}${range ? ' · ' + range : ''}` : 'Пока пусто'}</div></div>
+        <div class="head-actions"><button type="button" class="btn btn-light" data-act="add-exam">${ICON.plus}Экзамен</button>${gearBtn()}</div>
+      </header>
+      <div class="seg" role="tablist" aria-label="Финал">
+        <button type="button" role="tab" class="seg-btn" data-act="final-tab" data-tab="schedule" aria-selected="${ui.finalTab !== 'files'}">График</button>
+        <button type="button" role="tab" class="seg-btn" data-act="final-tab" data-tab="files" aria-selected="${ui.finalTab === 'files'}">Файлы</button>
+      </div>
+      ${sub}`;
+  }
+
+  // Вкладка «График»: сетка по дням экзаменов, как в расписании университета.
+  function finalSchedule(list) {
+    const nx = nextExam();
+    const dated = list.filter((x) => x.date);
+    if (!dated.length) return '<div class="empty">Экзаменов пока нет. Нажми «Экзамен».</div>';
+    const dates = [...new Set(dated.map((x) => x.date))].sort();
+    const startH = Math.min(8, ...dated.map((x) => Math.floor(toMin(x.start) / 60)));
+    const endH = Math.max(21, ...dated.map((x) => Math.ceil(toMin(x.end) / 60)));
+    const height = (endH - startH) * HOUR_PX;
+    const y = (m) => ((m - startH * 60) * HOUR_PX) / 60;
+    const todayIso = iso(new Date());
+    const heads = dates.map((d) => { const dt = parseIso(d); return `<div class="wk-head${d === todayIso ? ' today' : ''}"><span>${DAYS[dayIdx(dt)]}</span><b>${dt.getDate()}.${String(dt.getMonth() + 1).padStart(2, '0')}</b></div>`; }).join('');
+    const hours = [];
+    for (let h = startH; h <= endH; h++) hours.push(`<span style="top:${(h - startH) * HOUR_PX}px">${String(h).padStart(2, '0')}:00</span>`);
+    const cols = dates.map((d) => {
+      const evs = dated.filter((x) => x.date === d).map((x) => {
+        const s = toMin(x.start), e = toMin(x.end);
+        const top = y(s), h = Math.max(24, y(e) - top - 3);
+        return `<button type="button" class="ev uni final-ev${examPast(x) ? ' past' : ''}${nx && nx.id === x.id ? ' next' : ''}" style="top:${top}px;height:${h}px" data-act="exam-details" data-id="${esc(x.id)}" title="${esc(examName(x))}">
+          <b>${esc(examName(x))}</b><small>${esc(x.teacher || '')}</small><small>${esc(x.room || '')}</small><small>${esc(x.start)}–${esc(x.end)}</small></button>`;
+      }).join('');
+      return `<div class="wk-col${d === todayIso ? ' today' : ''}" style="height:${height}px;cursor:default">${evs}</div>`;
+    }).join('');
     const cards = list.map((x) => {
-      const d = x.date ? parseIso(x.date) : null;
-      const nf = filesFor(x.id).length;
-      const past = x.date && examPast(x);
-      return `<button type="button" class="exam-card${past ? ' past' : ''}${nx && nx.id === x.id ? ' next' : ''}" data-act="exam-details" data-id="${esc(x.id)}">
-        <span class="exam-date">${d ? `<b>${d.getDate()}</b><span>${DAYS[dayIdx(d)]}</span><span>${MONTHS[d.getMonth()].slice(0, 3)}</span>` : '<b>?</b>'}</span>
+      const dt = x.date ? parseIso(x.date) : null;
+      return `<button type="button" class="exam-card${x.date && examPast(x) ? ' past' : ''}${nx && nx.id === x.id ? ' next' : ''}" data-act="exam-details" data-id="${esc(x.id)}">
+        <span class="exam-date">${dt ? `<b>${dt.getDate()}</b><span>${DAYS[dayIdx(dt)]}</span><span>${MONTHS[dt.getMonth()].slice(0, 3)}</span>` : '<b>?</b>'}</span>
         <span class="grow">
           <span class="row" style="gap:6px;flex-wrap:wrap"><span class="pill ${nx && nx.id === x.id ? 'light' : 'dark'}">${esc(x.course || 'Предмет')}</span><span class="pill">${esc(x.date ? countdown(x) : 'без даты')}</span></span>
           <span class="t">${esc(examName(x))}</span>
           <span class="s">${esc(x.start)}–${esc(x.end)}${x.room ? ' · ' + esc(x.room) : ''}${x.teacher ? ' · ' + esc(x.teacher) : ''}</span>
-          ${x.note || nf ? `<span class="s exam-meta">${x.note ? '<span>есть запись</span>' : ''}${nf ? `<span>${ICON.clip}${nf} ${plural(nf, 'файл', 'файла', 'файлов')}</span>` : ''}</span>` : ''}
         </span>
       </button>`;
     }).join('');
     return `
-      <header class="page-head">
-        <div><h1>Экзамены</h1><div class="page-sub">${list.length ? `${list.length} ${plural(list.length, 'экзамен', 'экзамена', 'экзаменов')}${range ? ' · ' + range : ''}` : 'Пока пусто'}</div></div>
-        <div class="head-actions"><button type="button" class="btn btn-light" data-act="add-exam">${ICON.plus}Экзамен</button>${gearBtn()}</div>
-      </header>
       ${nx ? `<section class="card dark" aria-label="Ближайший экзамен">
         <div class="card-title"><span>Ближайший · ${esc(countdown(nx))}</span><span class="pill light">${esc(nx.course || '')}</span></div>
         <div class="big exam-hero">${esc(examName(nx))}</div>
         <div class="card-note">${esc(examDate(nx))}, ${esc(nx.start)}–${esc(nx.end)}${nx.room ? ' · ' + esc(nx.room) : ''}${nx.teacher ? ' · ' + esc(nx.teacher) : ''}</div>
-        <div class="row wrap"><button type="button" class="btn btn-light" data-act="exam-details" data-id="${esc(nx.id)}">Открыть: записи и файлы</button></div>
       </section>` : ''}
-      <section class="col-main" aria-label="График экзаменов">
-        <h2 class="section-title">График</h2>
-        ${cards ? `<div class="exam-list">${cards}</div>` : '<div class="empty">Экзаменов пока нет. Нажми «Экзамен».</div>'}
-        <p class="help">Нажми на экзамен, чтобы написать заметку и добавить файлы или фото. Заметки сохраняются вместе с остальными данными (и в GitHub). Файлы и фото хранятся только в этом браузере на этом устройстве: в GitHub и в «Скачать файл» они не попадают, поэтому оригиналы лучше не удалять.</p>
+      <section class="card" aria-label="График финалов">
+        <h2 class="section-title">График финалов</h2>
+        <div class="week-scroll"><div class="week" style="grid-template-columns:48px repeat(${dates.length}, minmax(0, 1fr));min-width:${Math.max(520, dates.length * 150)}px">
+          <div></div>${heads}
+          <div class="wk-hours" style="height:${height}px">${hours.join('')}</div>${cols}
+        </div></div>
+        <p class="help">Нажми на экзамен, чтобы увидеть подробности или изменить время и аудиторию.</p>
+      </section>
+      <section aria-label="Список экзаменов" style="display:flex;flex-direction:column;gap:12px">
+        <h2 class="section-title">По порядку</h2>
+        <div class="exam-list">${cards}</div>
       </section>`;
+  }
+
+  // Вкладка «Файлы»: отдельная вкладка для каждого предмета.
+  function finalFiles() {
+    // Предметы по порядку экзаменов: ближайший слева.
+    const order = (c) => { const x = examsSorted().find((e) => String(e.course || '').toUpperCase() === String(c.code).toUpperCase()); return x && x.date ? x.date : '9999'; };
+    const subj = data.courses.filter((c) => c.code).sort((a, b) => order(a).localeCompare(order(b)));
+    if (!subj.length) return '<div class="empty">Предметов пока нет. Добавь их в разделе «Учёба».</div>';
+    if (!ui.finalCourse || !subj.some((c) => c.code === ui.finalCourse)) {
+      const nx = nextExam();
+      ui.finalCourse = (nx && subj.some((c) => c.code === nx.course) && nx.course) || subj[0].code;
+    }
+    const c = subj.find((x) => x.code === ui.finalCourse);
+    const code = c.code;
+    const ex = examsSorted().find((x) => String(x.course || '').toUpperCase() === code.toUpperCase());
+    const fl = filesFor(code);
+    const imgs = fl.filter(isImg), docs = fl.filter((f) => !isImg(f));
+    const chips = subj.map((x) => {
+      const n = filesFor(x.code).length;
+      const hasNote = !!(data.finalNotes[x.code.toUpperCase()] || '').trim();
+      return `<button type="button" role="tab" class="subj-tab" data-act="final-course" data-code="${esc(x.code)}" aria-selected="${x.code === code}"><b>${esc(x.name)}</b><span>${esc(x.code)}${n ? ` · ${n} ${plural(n, 'файл', 'файла', 'файлов')}` : ''}${hasNote ? ' · запись' : ''}</span></button>`;
+    }).join('');
+    let filesHtml;
+    if (files.failed) filesHtml = '<p class="warn">Этот браузер не даёт сохранять файлы (например, в частном режиме).</p>';
+    else if (!files.ready) filesHtml = '<div class="empty">Загружаю файлы…</div>';
+    else filesHtml = `
+      ${imgs.length ? `<div class="thumbs">${imgs.map((f) => `<button type="button" class="thumb" data-act="file-view" data-id="${esc(f.id)}" aria-label="Открыть фото ${esc(f.name)}"><img src="${fileUrl(f)}" alt="" loading="lazy"></button>`).join('')}</div>` : ''}
+      ${docs.length ? `<div class="list">${docs.map((f) => `<div class="list-row"><span class="grow"><a class="t" href="${fileUrl(f)}" download="${esc(f.name)}" target="_blank" rel="noopener">${esc(f.name)}</a><span class="s">${esc(fsize(f.size))}</span></span><button type="button" class="icon-btn" data-act="file-del" data-id="${esc(f.id)}" aria-label="Удалить файл">${ICON.trash}</button></div>`).join('')}</div>` : ''}
+      ${fl.length ? '' : '<div class="empty">Файлов и фото пока нет</div>'}
+      <label class="btn file-btn">${ICON.plus}Добавить файлы или фото<input type="file" multiple data-act-change="exam-files" data-code="${esc(code)}" class="sr-only"></label>`;
+    return `
+      <div class="subj-tabs" role="tablist" aria-label="Предметы">${chips}</div>
+      <div class="cols">
+        <section class="col-main card" aria-label="Записи">
+          <div class="row between wrap"><h2 class="section-title" style="margin:0">${esc(c.name)}</h2><span class="pill dark">${esc(code)}</span></div>
+          ${ex ? `<button type="button" class="row-btn card-note" data-act="exam-details" data-id="${esc(ex.id)}">${esc(ex.kind || 'Экзамен')}: ${esc(ex.date ? examDate(ex) : 'дата не указана')}, ${esc(ex.start)}–${esc(ex.end)}${ex.room ? ' · ' + esc(ex.room) : ''} · ${esc(ex.date ? countdown(ex) : '')}</button>` : '<p class="card-note" style="margin:0">Экзамен по этому предмету не добавлен.</p>'}
+          <h3 style="margin:0;font-size:16px;font-weight:800">Записи</h3>
+          <label class="sr-only" for="finalNote">Записи по предмету</label>
+          <textarea id="finalNote" class="input textarea final-note" data-final-note="${esc(code.toUpperCase())}" rows="12" placeholder="Темы, что повторить, формат экзамена, что взять с собой…">${esc(data.finalNotes[code.toUpperCase()] || '')}</textarea>
+          <p class="help">Сохраняется само, пока пишешь. Записи попадают и в GitHub, и в «Скачать файл».</p>
+        </section>
+        <aside class="col-side card" aria-label="Файлы и фото">
+          <div class="row between"><h3 style="margin:0;font-size:16px;font-weight:800">Файлы и фото</h3>${fl.length ? `<span class="card-note">${fl.length}</span>` : ''}</div>
+          ${filesHtml}
+          <p class="help">Файлы и фото хранятся только в этом браузере на этом устройстве. В GitHub и в «Скачать файл» они не попадают, поэтому оригиналы лучше не удалять.</p>
+        </aside>
+      </div>`;
   }
 
   // ---------------------------------------------------------------- экран: Настройки
@@ -992,6 +1099,8 @@
     renderSync();
     refreshModal();
     document.title = `Ritm · ${TABS.find((t) => t[0] === ui.tab)[1]}`;
+    const sel = $('.subj-tab[aria-selected="true"]');
+    if (sel && sel.parentElement) sel.parentElement.scrollLeft = Math.max(0, sel.offsetLeft - sel.parentElement.offsetLeft - 16);
   }
 
   // ---------------------------------------------------------------- модальные окна
@@ -1137,17 +1246,8 @@
       const x = data.exams.find((e) => e.id === id);
       if (!x) return '<h2 id="sheetTitle">Экзамен удалён</h2><div class="sheet-actions"><button type="button" class="btn" data-act="close">Закрыть</button></div>';
       const c = courseByCode(x.course);
-      const fl = filesFor(x.id);
-      const imgs = fl.filter(isImg), docs = fl.filter((f) => !isImg(f));
-      let filesHtml;
-      if (files.failed) filesHtml = '<p class="warn">Этот браузер не даёт сохранять файлы (например, в частном режиме).</p>';
-      else if (!files.ready) filesHtml = '<div class="empty">Загружаю файлы…</div>';
-      else filesHtml = `
-        ${imgs.length ? `<div class="thumbs">${imgs.map((f) => `<button type="button" class="thumb" data-act="file-view" data-id="${esc(f.id)}" aria-label="Открыть фото ${esc(f.name)}"><img src="${fileUrl(f)}" alt="" loading="lazy"></button>`).join('')}</div>` : ''}
-        ${docs.length ? `<div class="list">${docs.map((f) => `<div class="list-row"><span class="grow"><a class="t" href="${fileUrl(f)}" download="${esc(f.name)}" target="_blank" rel="noopener">${esc(f.name)}</a><span class="s">${esc(fsize(f.size))}</span></span><button type="button" class="icon-btn" data-act="file-del" data-id="${esc(f.id)}" aria-label="Удалить файл">${ICON.trash}</button></div>`).join('')}</div>` : ''}
-        ${fl.length ? '' : '<div class="empty">Файлов и фото пока нет</div>'}
-        <label class="btn btn-light file-btn">${ICON.plus}Добавить файлы или фото<input type="file" multiple data-act-change="exam-files" data-id="${esc(x.id)}" class="sr-only"></label>
-        <p class="help">Файлы хранятся только в этом браузере на этом устройстве. В GitHub и в резервный файл они не попадают.</p>`;
+      const nf = x.course ? filesFor(x.course).length : 0;
+      const note = x.course ? (data.finalNotes[String(x.course).toUpperCase()] || '').trim() : '';
       return `
         <div class="row between"><span class="pill dark">${esc(x.course || x.kind || 'Экзамен')}</span><button type="button" class="icon-btn plain" data-act="close" aria-label="Закрыть">✕</button></div>
         <h2 id="sheetTitle">${esc(x.kind || 'Экзамен')} · ${esc(examName(x))}</h2>
@@ -1156,25 +1256,18 @@
           ${infoRow('Время', `${esc(x.start)}–${esc(x.end)} · ${esc(dur(Math.max(0, toMin(x.end) - toMin(x.start))))}`)}
           ${infoRow('Аудитория', esc(x.room || ''))}
           ${infoRow('Преподаватель', esc(x.teacher || (c && c.teacher) || ''))}
-          ${c ? infoRow('Предмет', `<button type="button" class="row-btn" data-act="course-details" data-id="${esc(c.id)}"><span class="t">${esc(c.name)}</span></button>`) : ''}
-        </div>
-        <div class="detail-block">
-          <h3>Записи</h3>
-          <label class="sr-only" for="examNote">Записи к экзамену</label>
-          <textarea id="examNote" class="input textarea" data-exam-note="${esc(x.id)}" rows="6" placeholder="Темы, что повторить, формат экзамена, что взять с собой…">${esc(x.note || '')}</textarea>
-          <p class="help">Сохраняется само, пока пишешь.</p>
-        </div>
-        <div class="detail-block">
-          <div class="row between"><h3>Файлы и фото</h3>${fl.length ? `<span class="card-note">${fl.length}</span>` : ''}</div>
-          ${filesHtml}
+          ${c ? infoRow('Предмет', esc(c.name)) : ''}
+          ${x.course ? infoRow('Записи и файлы', `${note ? 'есть запись' : 'записи нет'} · ${nf} ${plural(nf, 'файл', 'файла', 'файлов')}`) : ''}
         </div>
         <div class="sheet-actions">
           <button type="button" class="btn btn-ghost" data-act="exam-edit" data-id="${esc(x.id)}">Изменить экзамен</button>
           <span class="spacer"></span>
+          ${x.course ? `<button type="button" class="btn btn-light" data-act="open-final-files" data-code="${esc(x.course)}">Файлы и записи</button>` : ''}
           <button type="button" class="btn" data-act="close">Готово</button>
         </div>`;
     };
   }
+
 
   function fileView(id) {
     return () => {
@@ -1338,6 +1431,7 @@
         const have = new Set(data[k].map((x) => x.id));
         src[k].forEach((x) => { if (x && x.id && !have.has(x.id)) { data[k].push(x); added++; } });
       });
+      Object.entries(src.finalNotes).forEach(([k, v]) => { if (v && !data.finalNotes[k]) { data.finalNotes[k] = v; added++; } });
       Object.entries(src.gym.workouts).forEach(([n, list]) => { if (!data.gym.workouts[n]) { data.gym.workouts[n] = list; added++; } });
       pendingImport = null;
       closeModal();
@@ -1375,17 +1469,18 @@
       commit();
     },
     'add-exam': () => openExam(null),
+    'final-tab': (el) => { ui.finalTab = el.dataset.tab === 'files' ? 'files' : 'schedule'; render(); },
+    'final-course': (el) => { ui.finalCourse = el.dataset.code; render(); },
+    'open-final-files': (el) => { ui.finalTab = 'files'; ui.finalCourse = el.dataset.code; modalBack = null; closeModal(); go('exams'); },
     'exam-details': (el) => openModal('', examDetailsView(el.dataset.id)),
     'exam-edit': (el) => { const x = data.exams.find((e) => e.id === el.dataset.id); if (x) openExam(x); },
     'del-exam': async (el) => {
       const id = el.dataset.id;
-      const nf = filesFor(id).length;
-      if (!confirm(nf ? `Удалить экзамен вместе с файлами (${nf})?` : 'Удалить экзамен?')) return;
+      if (!confirm('Удалить экзамен из графика? Записи и файлы предмета останутся.')) return;
       data.exams = data.exams.filter((x) => x.id !== id);
       modalBack = null;
       closeModal();
       commit();
-      if (nf) { try { await deleteFiles(filesFor(id).map((f) => f.id)); } catch (e) { /* ничего */ } render(); }
       toast('Экзамен удалён');
     },
     'file-view': (el) => { fileBack = modalView; openModal('', fileView(el.dataset.id)); },
@@ -1499,12 +1594,12 @@
       const list = [...el.files];
       el.value = '';
       toast('Сохраняю…');
-      addFiles(el.dataset.id, list)
+      addFiles(el.dataset.code, list)
         .then((n) => { render(); toast(`Добавлено: ${n}`); })
         .catch(() => toast('Не получилось сохранить файлы. Возможно, не хватает места.'));
       return;
     }
-    if (el.dataset.examNote) { saveNote(el); toast('Сохранено'); return; }
+    if (el.dataset.finalNote) { saveNote(el); toast('Сохранено'); return; }
     if (el.dataset.actChange === 'import' && el.files && el.files[0]) {
       const reader = new FileReader();
       reader.onload = () => {
@@ -1527,16 +1622,13 @@
   let noteTimer = null;
   function saveNote(el) {
     clearTimeout(noteTimer);
-    const x = data.exams.find((e) => e.id === el.dataset.examNote);
-    if (!x) return;
-    x.note = el.value;
+    data.finalNotes[el.dataset.finalNote] = el.value;
     commit({ render: false });
   }
   document.addEventListener('input', (e) => {
     const el = e.target;
-    if (!el.dataset || !el.dataset.examNote) return;
-    const x = data.exams.find((v) => v.id === el.dataset.examNote);
-    if (x) x.note = el.value;
+    if (!el.dataset || !el.dataset.finalNote) return;
+    data.finalNotes[el.dataset.finalNote] = el.value;
     clearTimeout(noteTimer);
     noteTimer = setTimeout(() => saveNote(el), 800);
   });
