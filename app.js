@@ -121,6 +121,13 @@
       { id: 'final-2026-INFT3107', course: 'INFT3107', date: '2026-12-20', start: '18:00', end: '21:00', teacher: 'Issabek A.', room: 'онлайн' },
       { id: 'final-2026-INFT4111', course: 'INFT4111', date: '2026-12-25', start: '13:00', end: '16:00', teacher: 'Tolendi N.', room: '428' }
     ]
+  }, {
+    // Английский: финал в двух частях (9 и 11 декабря). Время части 1 не сообщили: взято время обычной пары.
+    key: 'finals-2026-eng-parts',
+    exams: [
+      { id: 'final-2026-LAN11115-p1', course: 'LAN11115', part: 'часть 1', date: '2026-12-09', start: '12:00', end: '13:00', teacher: 'Bailey A.', room: '332б', timeGuess: true }
+    ],
+    apply: () => { const x = data.exams.find((e) => e.id === 'final-2026-LAN11115'); if (x && !x.part) x.part = 'часть 2'; }
   }];
   function ensureSeeds() {
     let changed = false;
@@ -129,6 +136,7 @@
       if (data.seeded.includes(sd.key)) return;
       const add = sd.exams.filter((x) => codes.has(x.course));
       if (!add.length) return;
+      if (sd.apply) sd.apply();
       add.forEach((x) => { if (!data.exams.some((e) => e.id === x.id)) data.exams.push({ kind: 'Финал', note: '', ...x }); });
       data.seeded.push(sd.key);
       changed = true;
@@ -282,7 +290,8 @@
 
   // ---------------------------------------------------------------- экзамены
   const courseByCode = (code) => data.courses.find((c) => c.code && String(c.code).toUpperCase() === String(code || '').toUpperCase());
-  const examName = (x) => x.title || (courseByCode(x.course) || {}).name || x.course || 'Экзамен';
+  const examName = (x) => (x.title || (courseByCode(x.course) || {}).name || x.course || 'Экзамен') + (x.part ? ` · ${x.part}` : '');
+  const tmTxt = (x) => esc(`${x.start}–${x.end}`) + (x.timeGuess ? ' (время не точное)' : '');
   const examsSorted = () => data.exams.slice().sort((a, b) => String(a.date).localeCompare(String(b.date)) || toMin(a.start) - toMin(b.start));
   const daysTo = (x) => Math.round((parseIso(x.date) - startOfDay(new Date())) / 86400000);
   const examPast = (x) => { const n = daysTo(x); return n < 0 || (n === 0 && toMin(x.end) <= nowMin()); };
@@ -691,7 +700,7 @@
     return `<button type="button" class="card exam-next" data-act="exam-details" data-id="${esc(x.id)}">
       <span class="card-title"><span>${esc(x.kind || 'Экзамен')} · ${esc(countdown(x))}</span><span class="pill dark">${esc(x.course || '')}</span></span>
       <span class="t">${esc(examName(x))}</span>
-      <span class="card-note">${esc(examDate(x))}, ${esc(x.start)}–${esc(x.end)}${x.room ? ' · ' + esc(x.room) : ''}</span>
+      <span class="card-note">${esc(examDate(x))}, ${tmTxt(x)}${x.room ? ' · ' + esc(x.room) : ''}</span>
     </button>`;
   }
 
@@ -949,7 +958,7 @@
         const s = toMin(x.start), e = toMin(x.end);
         const top = y(s), h = Math.max(24, y(e) - top - 3);
         return `<button type="button" class="ev uni final-ev${examPast(x) ? ' past' : ''}${nx && nx.id === x.id ? ' next' : ''}" style="top:${top}px;height:${h}px" data-act="exam-details" data-id="${esc(x.id)}" title="${esc(examName(x))}">
-          <b>${esc(examName(x))}</b><small>${esc(x.teacher || '')}</small><small>${esc(x.room || '')}</small><small>${esc(x.start)}–${esc(x.end)}</small></button>`;
+          <b>${esc(examName(x))}</b><small>${esc(x.teacher || '')}</small><small>${esc(x.room || '')}</small><small>${tmTxt(x)}</small></button>`;
       }).join('');
       return `<div class="wk-col${d === todayIso ? ' today' : ''}" style="height:${height}px;cursor:default">${evs}</div>`;
     }).join('');
@@ -960,7 +969,7 @@
         <span class="grow">
           <span class="row" style="gap:6px;flex-wrap:wrap"><span class="pill ${nx && nx.id === x.id ? 'light' : 'dark'}">${esc(x.course || 'Предмет')}</span><span class="pill">${esc(x.date ? countdown(x) : 'без даты')}</span></span>
           <span class="t">${esc(examName(x))}</span>
-          <span class="s">${esc(x.start)}–${esc(x.end)}${x.room ? ' · ' + esc(x.room) : ''}${x.teacher ? ' · ' + esc(x.teacher) : ''}</span>
+          <span class="s">${tmTxt(x)}${x.room ? ' · ' + esc(x.room) : ''}${x.teacher ? ' · ' + esc(x.teacher) : ''}</span>
         </span>
       </button>`;
     }).join('');
@@ -968,7 +977,7 @@
       ${nx ? `<section class="card dark" aria-label="Ближайший экзамен">
         <div class="card-title"><span>Ближайший · ${esc(countdown(nx))}</span><span class="pill light">${esc(nx.course || '')}</span></div>
         <div class="big exam-hero">${esc(examName(nx))}</div>
-        <div class="card-note">${esc(examDate(nx))}, ${esc(nx.start)}–${esc(nx.end)}${nx.room ? ' · ' + esc(nx.room) : ''}${nx.teacher ? ' · ' + esc(nx.teacher) : ''}</div>
+        <div class="card-note">${esc(examDate(nx))}, ${tmTxt(nx)}${nx.room ? ' · ' + esc(nx.room) : ''}${nx.teacher ? ' · ' + esc(nx.teacher) : ''}</div>
       </section>` : ''}
       <section class="card" aria-label="График финалов">
         <h2 class="section-title">График финалов</h2>
@@ -996,7 +1005,7 @@
     }
     const c = subj.find((x) => x.code === ui.finalCourse);
     const code = c.code;
-    const ex = examsSorted().find((x) => String(x.course || '').toUpperCase() === code.toUpperCase());
+    const exs = examsSorted().filter((x) => String(x.course || '').toUpperCase() === code.toUpperCase());
     const fl = filesFor(code);
     const imgs = fl.filter(isImg), docs = fl.filter((f) => !isImg(f));
     const chips = subj.map((x) => {
@@ -1017,7 +1026,7 @@
       <div class="cols">
         <section class="col-main card" aria-label="Записи">
           <div class="row between wrap"><h2 class="section-title" style="margin:0">${esc(c.name)}</h2><span class="pill dark">${esc(code)}</span></div>
-          ${ex ? `<button type="button" class="row-btn card-note" data-act="exam-details" data-id="${esc(ex.id)}">${esc(ex.kind || 'Экзамен')}: ${esc(ex.date ? examDate(ex) : 'дата не указана')}, ${esc(ex.start)}–${esc(ex.end)}${ex.room ? ' · ' + esc(ex.room) : ''} · ${esc(ex.date ? countdown(ex) : '')}</button>` : '<p class="card-note" style="margin:0">Экзамен по этому предмету не добавлен.</p>'}
+          ${exs.length ? exs.map((ex) => `<button type="button" class="row-btn card-note" style="text-align:left" data-act="exam-details" data-id="${esc(ex.id)}">${esc(ex.kind || 'Экзамен')}${ex.part ? ' ' + esc(ex.part) : ''}: ${esc(ex.date ? examDate(ex) : 'дата не указана')}, ${tmTxt(ex)}${ex.room ? ' · ' + esc(ex.room) : ''}${ex.date ? ' · ' + esc(countdown(ex)) : ''}</button>`).join('') : '<p class="card-note" style="margin:0">Экзамен по этому предмету не добавлен.</p>'}
           <h3 style="margin:0;font-size:16px;font-weight:800">Записи</h3>
           <label class="sr-only" for="finalNote">Записи по предмету</label>
           <textarea id="finalNote" class="input textarea final-note" data-final-note="${esc(code.toUpperCase())}" rows="12" placeholder="Темы, что повторить, формат экзамена, что взять с собой…">${esc(data.finalNotes[code.toUpperCase()] || '')}</textarea>
@@ -1203,7 +1212,7 @@
           ${infoRow('Преподаватель', esc(c.teacher || ''))}
           ${infoRow('Пары', esc(courseSchedule(c)))}
           ${infoRow('Следующая пара', nd ? `${DAYS_FULL[dayIdx(nd)]}, ${nd.getDate()} ${MONTHS[nd.getMonth()]}` : '')}
-          ${(() => { const x = examsSorted().find((e) => e.course && String(e.course).toUpperCase() === String(c.code || '').toUpperCase()); return x ? infoRow(x.kind || 'Экзамен', `<button type="button" class="row-btn" data-act="exam-details" data-id="${esc(x.id)}"><span class="t">${esc(examDate(x))}, ${esc(x.start)}–${esc(x.end)}${x.room ? ' · ' + esc(x.room) : ''}</span></button>`) : ''; })()}
+          ${(() => { const x = examsSorted().find((e) => e.course && String(e.course).toUpperCase() === String(c.code || '').toUpperCase()); return x ? infoRow(x.kind || 'Экзамен', `<button type="button" class="row-btn" data-act="exam-details" data-id="${esc(x.id)}"><span class="t">${esc(examDate(x))}, ${tmTxt(x)}${x.room ? ' · ' + esc(x.room) : ''}</span></button>`) : ''; })()}
           ${infoRow('Кредиты', c.credits ? esc(c.credits) : '')}
           ${infoRow('Текущий балл', sc == null ? 'не указан' : `${sc}% · ${gradeOf(sc)[2]} (${gradeOf(sc)[1].toFixed(2).replace('.', ',')})`)}
         </div>
@@ -1253,7 +1262,7 @@
         <h2 id="sheetTitle">${esc(x.kind || 'Экзамен')} · ${esc(examName(x))}</h2>
         <div class="info">
           ${infoRow('Когда', x.date ? `${esc(examDate(x))} · ${esc(countdown(x))}` : 'дата не указана')}
-          ${infoRow('Время', `${esc(x.start)}–${esc(x.end)} · ${esc(dur(Math.max(0, toMin(x.end) - toMin(x.start))))}`)}
+          ${infoRow('Время', `${tmTxt(x)} · ${esc(dur(Math.max(0, toMin(x.end) - toMin(x.start))))}`)}
           ${infoRow('Аудитория', esc(x.room || ''))}
           ${infoRow('Преподаватель', esc(x.teacher || (c && c.teacher) || ''))}
           ${c ? infoRow('Предмет', esc(c.name)) : ''}
@@ -1696,6 +1705,7 @@
         room: String(f.room || '').trim(),
         teacher: String(f.teacher || '').trim()
       };
+      if (old && (old.start !== item.start || old.end !== item.end || old.date !== item.date)) delete item.timeGuess;
       const i = data.exams.findIndex((x) => x.id === item.id);
       if (i >= 0) data.exams[i] = item; else data.exams.push(item);
       closeModal();
