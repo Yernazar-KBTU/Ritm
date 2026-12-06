@@ -122,10 +122,10 @@
       { id: 'final-2026-INFT4111', course: 'INFT4111', date: '2026-12-25', start: '13:00', end: '16:00', teacher: 'Tolendi N.', room: '428' }
     ]
   }, {
-    // Английский: финал в двух частях (9 и 11 декабря). Время части 1 не сообщили: взято время обычной пары.
+    // Английский: финал в двух частях (9 и 11 декабря).
     key: 'finals-2026-eng-parts',
     exams: [
-      { id: 'final-2026-LAN11115-p1', course: 'LAN11115', part: 'часть 1', date: '2026-12-09', start: '12:00', end: '13:00', teacher: 'Bailey A.', room: '332б', timeGuess: true }
+      { id: 'final-2026-LAN11115-p1', course: 'LAN11115', part: 'часть 1', date: '2026-12-09', start: '12:00', end: '13:00', teacher: 'Bailey A.', room: '332б' }
     ],
     apply: () => { const x = data.exams.find((e) => e.id === 'final-2026-LAN11115'); if (x && !x.part) x.part = 'часть 2'; }
   }];
@@ -141,6 +141,9 @@
       data.seeded.push(sd.key);
       changed = true;
     });
+    // Время части 1 по английскому подтверждено: убираем пометку «не точное».
+    const p1 = data.exams.find((e) => e.id === 'final-2026-LAN11115-p1');
+    if (p1 && p1.timeGuess) { delete p1.timeGuess; changed = true; }
     // Записи раньше лежали в самом экзамене: переносим их в записи предмета.
     data.exams.forEach((x) => {
       if (!x.note || !x.course) return;
