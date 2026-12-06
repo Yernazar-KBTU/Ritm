@@ -50,6 +50,8 @@
     left: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>',
     right: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>',
     sync: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M20 12a8 8 0 0 1-14 5.3M4 12a8 8 0 0 1 14-5.3M18 3v4h-4M6 21v-4h4"/></svg>',
+    exams: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 13h6M10 17h4"/></svg>',
+    clip: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M20 11.5l-8 8a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.4 8.4a1.7 1.7 0 0 1-2.4-2.4l7.6-7.6"/></svg>',
     check: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg>'
   };
 
@@ -57,6 +59,7 @@
     ['today', 'Сегодня'],
     ['week', 'Неделя'],
     ['study', 'Учёба'],
+    ['exams', 'Экзамены'],
     ['gym', 'Зал'],
     ['settings', 'Настройки']
   ];
@@ -72,7 +75,9 @@
       week: [],
       courses: [],
       tasks: [],
-      zones: []
+      zones: [],
+      exams: [],
+      seeded: []
     };
   }
   function normalize(d) {
@@ -93,11 +98,43 @@
       week: Array.isArray(d.week) ? d.week : [],
       courses: Array.isArray(d.courses) ? d.courses : [],
       tasks: Array.isArray(d.tasks) ? d.tasks : [],
-      zones: Array.isArray(d.zones) ? d.zones : []
+      zones: Array.isArray(d.zones) ? d.zones : [],
+      exams: Array.isArray(d.exams) ? d.exams : [],
+      seeded: Array.isArray(d.seeded) ? d.seeded : []
     };
   }
 
   let data = normalize(readLS(LS.data));
+
+  // ---------------------------------------------------------------- экзамены: график финалов
+  // Добавляется один раз и только к предметам, которые уже есть (по коду).
+  // Потом экзамены можно менять и удалять: повторно они не появятся.
+  const SEEDS = [{
+    key: 'finals-2026-fall',
+    exams: [
+      { id: 'final-2026-LAN11115', course: 'LAN11115', date: '2026-12-11', start: '12:00', end: '13:00', teacher: 'Bailey A.', room: '332б' },
+      { id: 'final-2026-CSCI2208', course: 'CSCI2208', date: '2026-12-14', start: '13:00', end: '16:00', teacher: 'Aldamuratov Z.', room: 'Independence hall' },
+      { id: 'final-2026-INFT3106', course: 'INFT3106', date: '2026-12-17', start: '17:00', end: '20:00', teacher: 'Kuzbakov Y.', room: '446' },
+      { id: 'final-2026-CSCI1402', course: 'CSCI1402', date: '2026-12-18', start: '17:00', end: '20:00', teacher: 'Tuchashvili D.', room: '404' },
+      { id: 'final-2026-INFT3107', course: 'INFT3107', date: '2026-12-20', start: '18:00', end: '21:00', teacher: 'Issabek A.', room: 'онлайн' },
+      { id: 'final-2026-INFT4111', course: 'INFT4111', date: '2026-12-25', start: '13:00', end: '16:00', teacher: 'Tolendi N.', room: '428' }
+    ]
+  }];
+  function ensureSeeds() {
+    let changed = false;
+    const codes = new Set(data.courses.map((c) => String(c.code || '').toUpperCase()));
+    SEEDS.forEach((sd) => {
+      if (data.seeded.includes(sd.key)) return;
+      const add = sd.exams.filter((x) => codes.has(x.course));
+      if (!add.length) return;
+      add.forEach((x) => { if (!data.exams.some((e) => e.id === x.id)) data.exams.push({ kind: 'Финал', note: '', ...x }); });
+      data.seeded.push(sd.key);
+      changed = true;
+    });
+    if (changed) { data.updatedAt = Date.now(); writeLS(LS.data, data); }
+    return changed;
+  }
+  ensureSeeds();
 
   function commit(opts = {}) {
     data.updatedAt = Date.now();
@@ -233,6 +270,84 @@
     return null;
   }
 
+  // ---------------------------------------------------------------- экзамены
+  const courseByCode = (code) => data.courses.find((c) => c.code && String(c.code).toUpperCase() === String(code || '').toUpperCase());
+  const examName = (x) => x.title || (courseByCode(x.course) || {}).name || x.course || 'Экзамен';
+  const examsSorted = () => data.exams.slice().sort((a, b) => String(a.date).localeCompare(String(b.date)) || toMin(a.start) - toMin(b.start));
+  const daysTo = (x) => Math.round((parseIso(x.date) - startOfDay(new Date())) / 86400000);
+  const examPast = (x) => { const n = daysTo(x); return n < 0 || (n === 0 && toMin(x.end) <= nowMin()); };
+  const nextExam = () => examsSorted().find((x) => x.date && !examPast(x)) || null;
+  const examPlace = (x) => (/онлайн|online/i.test(x.room || '') ? 'online' : 'campus');
+  const examDate = (x) => { const d = parseIso(x.date); return `${DAYS_FULL[dayIdx(d)]}, ${d.getDate()} ${MONTHS[d.getMonth()]}`; };
+  function countdown(x) {
+    if (examPast(x)) return 'прошёл';
+    const n = daysTo(x);
+    if (n === 0) return 'сегодня';
+    if (n === 1) return 'завтра';
+    return `через ${n} ${plural(n, 'день', 'дня', 'дней')}`;
+  }
+  // Блоки экзаменов на конкретную дату для плана дня.
+  const examBlocks = (dateIso, day) => data.exams.filter((x) => x.date === dateIso).map((x) => ({
+    id: `exam-${x.id}`, examId: x.id, kind: 'exam', day, place: examPlace(x),
+    s: toMin(x.start), e2: toMin(x.end), title: `${x.kind || 'Экзамен'} · ${examName(x)}`, sub: [x.room, x.teacher].filter(Boolean).join(' · ')
+  }));
+
+  // Файлы и фото к экзаменам: в IndexedDB этого браузера (в localStorage они не влезут).
+  // В GitHub и в «Скачать файл» не попадают.
+  const files = { list: [], ready: false, failed: false, urls: {} };
+  let dbPromise = null;
+  function idb() {
+    if (!dbPromise) {
+      dbPromise = new Promise((resolve, reject) => {
+        if (!('indexedDB' in window)) { reject(new Error('no idb')); return; }
+        const r = indexedDB.open('ritm-files', 1);
+        r.onupgradeneeded = () => { const st = r.result.createObjectStore('files', { keyPath: 'id' }); st.createIndex('exam', 'exam'); };
+        r.onsuccess = () => resolve(r.result);
+        r.onerror = () => reject(r.error);
+      });
+    }
+    return dbPromise;
+  }
+  function idbDo(mode, fn) {
+    return idb().then((db) => new Promise((resolve, reject) => {
+      const tx = db.transaction('files', mode);
+      const req = fn(tx.objectStore('files'));
+      tx.oncomplete = () => resolve(req && req.result);
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('abort'));
+    }));
+  }
+  async function loadFiles() {
+    try {
+      const all = await idbDo('readonly', (st) => st.getAll());
+      files.list = (all || []).sort((a, b) => a.added - b.added);
+    } catch (e) { files.failed = true; }
+    files.ready = true;
+    safeRerender();
+    refreshModal();
+  }
+  const filesFor = (examId) => files.list.filter((f) => f.exam === examId);
+  const isImg = (f) => /^image\//.test(f.type || '');
+  const fileUrl = (f) => files.urls[f.id] || (files.urls[f.id] = URL.createObjectURL(f.blob));
+  const fsize = (b) => (b >= 1048576 ? `${(b / 1048576).toFixed(1).replace('.', ',')} МБ` : `${Math.max(1, Math.round(b / 1024))} КБ`);
+  async function addFiles(examId, list) {
+    const recs = [];
+    for (const f of list) {
+      // Сохраняем как обычный Blob: так надёжнее в Safari.
+      const blob = new Blob([await f.arrayBuffer()], { type: f.type || 'application/octet-stream' });
+      recs.push({ id: uid(), exam: examId, name: f.name || 'файл', type: f.type || '', size: f.size || blob.size, added: Date.now(), blob });
+    }
+    await idbDo('readwrite', (st) => { recs.forEach((r) => st.put(r)); return null; });
+    files.list.push(...recs);
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+    return recs.length;
+  }
+  async function deleteFiles(ids) {
+    await idbDo('readwrite', (st) => { ids.forEach((id) => st.delete(id)); return null; });
+    ids.forEach((id) => { if (files.urls[id]) { URL.revokeObjectURL(files.urls[id]); delete files.urls[id]; } });
+    files.list = files.list.filter((f) => !ids.includes(f.id));
+  }
+
   // ---------------------------------------------------------------- зал
   const workoutNames = () => {
     const names = new Set(Object.keys(data.gym.workouts));
@@ -296,6 +411,7 @@
   function adoptRemote(remote) {
     data = normalize(remote);
     writeLS(LS.data, data);
+    if (ensureSeeds()) schedulePush();
     render();
   }
   async function pushLoop() {
@@ -389,7 +505,7 @@
   function renderNav() {
     $('#sideLinks').innerHTML = TABS.map(([id, label]) =>
       `<button type="button" class="side-link" data-act="tab" data-tab="${id}" ${ui.tab === id ? 'aria-current="page"' : ''}>${ICON[id]}${label}</button>`).join('');
-    const mobile = ['today', 'week', 'study', 'gym'];
+    const mobile = ['today', 'week', 'study', 'exams', 'gym'];
     $('#bottomNav').innerHTML = mobile.map((id) =>
       `<button type="button" class="nav-btn" data-act="tab" data-tab="${id}" aria-label="${TABS.find((t) => t[0] === id)[1]}" ${ui.tab === id ? 'aria-current="page"' : ''}>${ICON[id]}</button>`).join('') +
       `<button type="button" class="nav-btn nav-add" data-act="add-event" aria-label="Добавить в график">${ICON.plus}</button>`;
@@ -400,8 +516,8 @@
   // ---------------------------------------------------------------- экран: Сегодня
   function tlItem(e, live) {
     const now = live && nowMin() >= e.s && nowMin() < e.e2;
-    const tag = now ? 'Сейчас' : (e.kind === 'road' ? 'Дорога' : (KINDS[e.kind] || ''));
-    const act = e.generated ? `data-act="road-info" data-day="${e.day}" data-id="${esc(e.id)}"` : `data-act="event-details" data-id="${esc(e.id)}"`;
+    const tag = now ? 'Сейчас' : (e.kind === 'road' ? 'Дорога' : e.kind === 'exam' ? 'Экзамен' : (KINDS[e.kind] || ''));
+    const act = e.examId ? `data-act="exam-details" data-id="${esc(e.examId)}"` : e.generated ? `data-act="road-info" data-day="${e.day}" data-id="${esc(e.id)}"` : `data-act="event-details" data-id="${esc(e.id)}"`;
     const n = openTasksIn(e);
     const badge = n ? `<span class="pill ${e.kind === 'uni' ? 'light' : 'dark'}">${n} ${plural(n, 'задача', 'задачи', 'задач')}</span>` : '';
     const cz = conflictZone(e);
@@ -487,7 +603,7 @@
     const d = ui.day;
     const ws = weekStart(new Date());
     const date = addDays(ws, d);
-    const plan = dayPlan(d);
+    const plan = dayPlan(d).concat(examBlocks(iso(date), d)).sort((a, b) => a.s - b.s || a.e2 - b.e2);
     const busy = plan.filter((e) => e.kind !== 'road' && e.kind !== 'meal');
     const planned = busy.reduce((s, e) => s + (e.e2 - e.s), 0);
     const st = weekStats();
@@ -535,11 +651,22 @@
           ${plan.length || zonesFor(d).length ? `<div class="timeline">${timelineHtml(plan, d, d === today)}</div>` : '<div class="empty">На этот день ничего нет. Нажми «Добавить».</div>'}
         </section>
         <aside class="col-side">
+          ${nextExamCard()}
           ${departureCard(d)}
           <div class="row between"><h2 class="section-title">Задачи</h2><button type="button" class="btn btn-sm btn-light" data-act="tab" data-tab="study">Все</button></div>
           ${taskRows(open)}
         </aside>
       </div>`;
+  }
+
+  function nextExamCard() {
+    const x = nextExam();
+    if (!x || daysTo(x) > 30) return '';
+    return `<button type="button" class="card exam-next" data-act="exam-details" data-id="${esc(x.id)}">
+      <span class="card-title"><span>${esc(x.kind || 'Экзамен')} · ${esc(countdown(x))}</span><span class="pill dark">${esc(x.course || '')}</span></span>
+      <span class="t">${esc(examName(x))}</span>
+      <span class="card-note">${esc(examDate(x))}, ${esc(x.start)}–${esc(x.end)}${x.room ? ' · ' + esc(x.room) : ''}</span>
+    </button>`;
   }
 
   function balance(st) {
@@ -759,6 +886,44 @@
       </div>`;
   }
 
+  // ---------------------------------------------------------------- экран: Экзамены
+  function screenExams() {
+    const list = examsSorted();
+    const nx = nextExam();
+    const first = list[0], last = list[list.length - 1];
+    const range = first && first.date && last.date ? `${parseIso(first.date).getDate()} ${MONTHS[parseIso(first.date).getMonth()]} — ${parseIso(last.date).getDate()} ${MONTHS[parseIso(last.date).getMonth()]}` : '';
+    const cards = list.map((x) => {
+      const d = x.date ? parseIso(x.date) : null;
+      const nf = filesFor(x.id).length;
+      const past = x.date && examPast(x);
+      return `<button type="button" class="exam-card${past ? ' past' : ''}${nx && nx.id === x.id ? ' next' : ''}" data-act="exam-details" data-id="${esc(x.id)}">
+        <span class="exam-date">${d ? `<b>${d.getDate()}</b><span>${DAYS[dayIdx(d)]}</span><span>${MONTHS[d.getMonth()].slice(0, 3)}</span>` : '<b>?</b>'}</span>
+        <span class="grow">
+          <span class="row" style="gap:6px;flex-wrap:wrap"><span class="pill ${nx && nx.id === x.id ? 'light' : 'dark'}">${esc(x.course || 'Предмет')}</span><span class="pill">${esc(x.date ? countdown(x) : 'без даты')}</span></span>
+          <span class="t">${esc(examName(x))}</span>
+          <span class="s">${esc(x.start)}–${esc(x.end)}${x.room ? ' · ' + esc(x.room) : ''}${x.teacher ? ' · ' + esc(x.teacher) : ''}</span>
+          ${x.note || nf ? `<span class="s exam-meta">${x.note ? '<span>есть запись</span>' : ''}${nf ? `<span>${ICON.clip}${nf} ${plural(nf, 'файл', 'файла', 'файлов')}</span>` : ''}</span>` : ''}
+        </span>
+      </button>`;
+    }).join('');
+    return `
+      <header class="page-head">
+        <div><h1>Экзамены</h1><div class="page-sub">${list.length ? `${list.length} ${plural(list.length, 'экзамен', 'экзамена', 'экзаменов')}${range ? ' · ' + range : ''}` : 'Пока пусто'}</div></div>
+        <div class="head-actions"><button type="button" class="btn btn-light" data-act="add-exam">${ICON.plus}Экзамен</button>${gearBtn()}</div>
+      </header>
+      ${nx ? `<section class="card dark" aria-label="Ближайший экзамен">
+        <div class="card-title"><span>Ближайший · ${esc(countdown(nx))}</span><span class="pill light">${esc(nx.course || '')}</span></div>
+        <div class="big exam-hero">${esc(examName(nx))}</div>
+        <div class="card-note">${esc(examDate(nx))}, ${esc(nx.start)}–${esc(nx.end)}${nx.room ? ' · ' + esc(nx.room) : ''}${nx.teacher ? ' · ' + esc(nx.teacher) : ''}</div>
+        <div class="row wrap"><button type="button" class="btn btn-light" data-act="exam-details" data-id="${esc(nx.id)}">Открыть: записи и файлы</button></div>
+      </section>` : ''}
+      <section class="col-main" aria-label="График экзаменов">
+        <h2 class="section-title">График</h2>
+        ${cards ? `<div class="exam-list">${cards}</div>` : '<div class="empty">Экзаменов пока нет. Нажми «Экзамен».</div>'}
+        <p class="help">Нажми на экзамен, чтобы написать заметку и добавить файлы или фото. Заметки сохраняются вместе с остальными данными (и в GitHub). Файлы и фото хранятся только в этом браузере на этом устройстве: в GitHub и в «Скачать файл» они не попадают, поэтому оригиналы лучше не удалять.</p>
+      </section>`;
+  }
+
   // ---------------------------------------------------------------- экран: Настройки
   function screenSettings() {
     const field = (label, path, val, attrs = '') => `<label class="field">${label}<input class="input" data-set="${path}" value="${esc(val)}" ${attrs}></label>`;
@@ -808,7 +973,7 @@
         </section>
         <section class="card">
           <div class="card-title">Резервная копия</div>
-          <p class="help">Файл со всеми данными: график, предметы, задачи, тренировки.</p>
+          <p class="help">Файл со всеми данными: график, предметы, задачи, тренировки, экзамены и записи к ним. Файлы и фото к экзаменам в него не входят: они хранятся только в этом браузере.</p>
           <div class="row wrap">
             <button type="button" class="btn btn-light" data-act="export">Скачать файл</button>
             <label class="btn btn-light" style="cursor:pointer">Загрузить файл<input type="file" accept="application/json,.json" data-act-change="import" class="sr-only"></label>
@@ -819,7 +984,7 @@
   }
 
   // ---------------------------------------------------------------- общий рендер
-  const SCREENS = { today: screenToday, week: screenWeek, study: screenStudy, gym: screenGym, settings: screenSettings };
+  const SCREENS = { today: screenToday, week: screenWeek, study: screenStudy, exams: screenExams, gym: screenGym, settings: screenSettings };
   function render() {
     renderNav();
     const view = $('#view');
@@ -929,6 +1094,7 @@
           ${infoRow('Преподаватель', esc(c.teacher || ''))}
           ${infoRow('Пары', esc(courseSchedule(c)))}
           ${infoRow('Следующая пара', nd ? `${DAYS_FULL[dayIdx(nd)]}, ${nd.getDate()} ${MONTHS[nd.getMonth()]}` : '')}
+          ${(() => { const x = examsSorted().find((e) => e.course && String(e.course).toUpperCase() === String(c.code || '').toUpperCase()); return x ? infoRow(x.kind || 'Экзамен', `<button type="button" class="row-btn" data-act="exam-details" data-id="${esc(x.id)}"><span class="t">${esc(examDate(x))}, ${esc(x.start)}–${esc(x.end)}${x.room ? ' · ' + esc(x.room) : ''}</span></button>`) : ''; })()}
           ${infoRow('Кредиты', c.credits ? esc(c.credits) : '')}
           ${infoRow('Текущий балл', sc == null ? 'не указан' : `${sc}% · ${gradeOf(sc)[2]} (${gradeOf(sc)[1].toFixed(2).replace('.', ',')})`)}
         </div>
@@ -964,6 +1130,89 @@
           <button type="button" class="btn" data-act="close">Готово</button>
         </div>`;
     };
+  }
+
+  function examDetailsView(id) {
+    return () => {
+      const x = data.exams.find((e) => e.id === id);
+      if (!x) return '<h2 id="sheetTitle">Экзамен удалён</h2><div class="sheet-actions"><button type="button" class="btn" data-act="close">Закрыть</button></div>';
+      const c = courseByCode(x.course);
+      const fl = filesFor(x.id);
+      const imgs = fl.filter(isImg), docs = fl.filter((f) => !isImg(f));
+      let filesHtml;
+      if (files.failed) filesHtml = '<p class="warn">Этот браузер не даёт сохранять файлы (например, в частном режиме).</p>';
+      else if (!files.ready) filesHtml = '<div class="empty">Загружаю файлы…</div>';
+      else filesHtml = `
+        ${imgs.length ? `<div class="thumbs">${imgs.map((f) => `<button type="button" class="thumb" data-act="file-view" data-id="${esc(f.id)}" aria-label="Открыть фото ${esc(f.name)}"><img src="${fileUrl(f)}" alt="" loading="lazy"></button>`).join('')}</div>` : ''}
+        ${docs.length ? `<div class="list">${docs.map((f) => `<div class="list-row"><span class="grow"><a class="t" href="${fileUrl(f)}" download="${esc(f.name)}" target="_blank" rel="noopener">${esc(f.name)}</a><span class="s">${esc(fsize(f.size))}</span></span><button type="button" class="icon-btn" data-act="file-del" data-id="${esc(f.id)}" aria-label="Удалить файл">${ICON.trash}</button></div>`).join('')}</div>` : ''}
+        ${fl.length ? '' : '<div class="empty">Файлов и фото пока нет</div>'}
+        <label class="btn btn-light file-btn">${ICON.plus}Добавить файлы или фото<input type="file" multiple data-act-change="exam-files" data-id="${esc(x.id)}" class="sr-only"></label>
+        <p class="help">Файлы хранятся только в этом браузере на этом устройстве. В GitHub и в резервный файл они не попадают.</p>`;
+      return `
+        <div class="row between"><span class="pill dark">${esc(x.course || x.kind || 'Экзамен')}</span><button type="button" class="icon-btn plain" data-act="close" aria-label="Закрыть">✕</button></div>
+        <h2 id="sheetTitle">${esc(x.kind || 'Экзамен')} · ${esc(examName(x))}</h2>
+        <div class="info">
+          ${infoRow('Когда', x.date ? `${esc(examDate(x))} · ${esc(countdown(x))}` : 'дата не указана')}
+          ${infoRow('Время', `${esc(x.start)}–${esc(x.end)} · ${esc(dur(Math.max(0, toMin(x.end) - toMin(x.start))))}`)}
+          ${infoRow('Аудитория', esc(x.room || ''))}
+          ${infoRow('Преподаватель', esc(x.teacher || (c && c.teacher) || ''))}
+          ${c ? infoRow('Предмет', `<button type="button" class="row-btn" data-act="course-details" data-id="${esc(c.id)}"><span class="t">${esc(c.name)}</span></button>`) : ''}
+        </div>
+        <div class="detail-block">
+          <h3>Записи</h3>
+          <label class="sr-only" for="examNote">Записи к экзамену</label>
+          <textarea id="examNote" class="input textarea" data-exam-note="${esc(x.id)}" rows="6" placeholder="Темы, что повторить, формат экзамена, что взять с собой…">${esc(x.note || '')}</textarea>
+          <p class="help">Сохраняется само, пока пишешь.</p>
+        </div>
+        <div class="detail-block">
+          <div class="row between"><h3>Файлы и фото</h3>${fl.length ? `<span class="card-note">${fl.length}</span>` : ''}</div>
+          ${filesHtml}
+        </div>
+        <div class="sheet-actions">
+          <button type="button" class="btn btn-ghost" data-act="exam-edit" data-id="${esc(x.id)}">Изменить экзамен</button>
+          <span class="spacer"></span>
+          <button type="button" class="btn" data-act="close">Готово</button>
+        </div>`;
+    };
+  }
+
+  function fileView(id) {
+    return () => {
+      const f = files.list.find((x) => x.id === id);
+      if (!f) return '<h2 id="sheetTitle">Файл удалён</h2><div class="sheet-actions"><button type="button" class="btn" data-act="close">Назад</button></div>';
+      return `
+        <div class="row between"><h2 id="sheetTitle" style="font-size:16px;overflow-wrap:anywhere">${esc(f.name)}</h2><button type="button" class="icon-btn plain" data-act="close" aria-label="Закрыть">✕</button></div>
+        <img class="photo-full" src="${fileUrl(f)}" alt="${esc(f.name)}">
+        <div class="sheet-actions">
+          <button type="button" class="btn btn-ghost" data-act="file-del" data-id="${esc(f.id)}">${ICON.trash}Удалить</button>
+          <span class="spacer"></span>
+          <a class="btn btn-light" href="${fileUrl(f)}" download="${esc(f.name)}">Скачать</a>
+          <button type="button" class="btn" data-act="file-back">Назад</button>
+        </div>`;
+    };
+  }
+
+  function openExam(x) {
+    const e = x || { id: '', course: '', kind: 'Финал', title: '', date: '', start: '09:00', end: '12:00', room: '', teacher: '' };
+    const opts = data.courses.map((c) => `<option value="${esc(c.code || '')}" ${c.code && c.code === e.course ? 'selected' : ''}>${esc(c.code || '')} · ${esc(c.name)}</option>`).join('');
+    openModal(`
+      <h2 id="sheetTitle">${x ? 'Изменить экзамен' : 'Новый экзамен'}</h2>
+      <form data-form="exam" data-id="${esc(e.id)}" class="form-grid">
+        <label class="field full">Предмет<select class="select" name="course"><option value="">Без предмета</option>${opts}</select></label>
+        <label class="field">Тип<input class="input" name="kind" value="${esc(e.kind || '')}" placeholder="Финал, мидтерм…" autocomplete="off" list="examKinds"><datalist id="examKinds"><option value="Финал"></option><option value="Мидтерм"></option><option value="Квиз"></option><option value="Защита"></option></datalist></label>
+        <label class="field">Дата<input class="input" type="date" name="date" value="${esc(e.date || '')}" required></label>
+        <label class="field">Начало<input class="input" type="time" name="start" value="${esc(e.start)}" required step="300"></label>
+        <label class="field">Конец<input class="input" type="time" name="end" value="${esc(e.end)}" required step="300"></label>
+        <label class="field">Аудитория<input class="input" name="room" value="${esc(e.room || '')}" placeholder="428, онлайн…" autocomplete="off"></label>
+        <label class="field">Преподаватель<input class="input" name="teacher" value="${esc(e.teacher || '')}" autocomplete="off"></label>
+        <label class="field full">Название (если без предмета)<input class="input" name="title" value="${esc(e.title || '')}" placeholder="Пусто — название предмета" autocomplete="off"></label>
+        <div class="sheet-actions full">
+          ${x ? `<button type="button" class="btn btn-ghost" data-act="del-exam" data-id="${esc(e.id)}">${ICON.trash}Удалить</button>` : ''}
+          <span class="spacer"></span>
+          <button type="button" class="btn btn-light" data-act="close">Отмена</button>
+          <button type="submit" class="btn">Сохранить</button>
+        </div>
+      </form>`);
   }
 
   function openTask(t) {
@@ -1032,6 +1281,7 @@
 
   // ---------------------------------------------------------------- тост
   let pendingImport = null;
+  let fileBack = null;
   let toastTimer = null;
   function toast(msg) {
     const t = $('#toast');
@@ -1079,12 +1329,12 @@
     'course-edit': (el) => { const c = data.courses.find((x) => x.id === el.dataset.id); if (c) openCourse(c); },
     'edit-task': (el) => { const t = data.tasks.find((x) => x.id === el.dataset.id); if (t) openTask(t); },
     'open-gym': (el) => { ui.workout = el.dataset.name; closeModal(); go('gym'); },
-    'import-replace': () => { if (!pendingImport) return; data = normalize(pendingImport); pendingImport = null; closeModal(); commit(); toast('Данные заменены'); },
+    'import-replace': () => { if (!pendingImport) return; data = normalize(pendingImport); pendingImport = null; ensureSeeds(); closeModal(); commit(); toast('Данные заменены'); },
     'import-merge': () => {
       if (!pendingImport) return;
       const src = normalize(pendingImport);
       let added = 0;
-      ['week', 'courses', 'tasks', 'zones'].forEach((k) => {
+      ['week', 'courses', 'tasks', 'zones', 'exams'].forEach((k) => {
         const have = new Set(data[k].map((x) => x.id));
         src[k].forEach((x) => { if (x && x.id && !have.has(x.id)) { data[k].push(x); added++; } });
       });
@@ -1123,6 +1373,29 @@
       data.tasks = data.tasks.filter((x) => x.id !== el.dataset.id);
       if (!modalView) closeModal();
       commit();
+    },
+    'add-exam': () => openExam(null),
+    'exam-details': (el) => openModal('', examDetailsView(el.dataset.id)),
+    'exam-edit': (el) => { const x = data.exams.find((e) => e.id === el.dataset.id); if (x) openExam(x); },
+    'del-exam': async (el) => {
+      const id = el.dataset.id;
+      const nf = filesFor(id).length;
+      if (!confirm(nf ? `Удалить экзамен вместе с файлами (${nf})?` : 'Удалить экзамен?')) return;
+      data.exams = data.exams.filter((x) => x.id !== id);
+      modalBack = null;
+      closeModal();
+      commit();
+      if (nf) { try { await deleteFiles(filesFor(id).map((f) => f.id)); } catch (e) { /* ничего */ } render(); }
+      toast('Экзамен удалён');
+    },
+    'file-view': (el) => { fileBack = modalView; openModal('', fileView(el.dataset.id)); },
+    'file-back': () => { const b = fileBack; fileBack = null; if (b) openModal('', b); else closeModal(); },
+    'file-del': async (el) => {
+      if (!confirm('Удалить этот файл?')) return;
+      try { await deleteFiles([el.dataset.id]); } catch (e) { toast('Не получилось удалить файл'); return; }
+      if ($('#modal .photo-full')) ACTIONS['file-back']();
+      render();
+      toast('Файл удалён');
     },
     'clear-done': () => { data.tasks = data.tasks.filter((x) => !x.done); commit(); toast('Выполненные убраны'); },
     checkin: () => {
@@ -1222,6 +1495,16 @@
       el.form.place.value = DEFAULT_PLACE[el.value] || 'other';
       return;
     }
+    if (el.dataset.actChange === 'exam-files' && el.files && el.files.length) {
+      const list = [...el.files];
+      el.value = '';
+      toast('Сохраняю…');
+      addFiles(el.dataset.id, list)
+        .then((n) => { render(); toast(`Добавлено: ${n}`); })
+        .catch(() => toast('Не получилось сохранить файлы. Возможно, не хватает места.'));
+      return;
+    }
+    if (el.dataset.examNote) { saveNote(el); toast('Сохранено'); return; }
     if (el.dataset.actChange === 'import' && el.files && el.files[0]) {
       const reader = new FileReader();
       reader.onload = () => {
@@ -1238,6 +1521,24 @@
       };
       reader.readAsText(el.files[0]);
     }
+  });
+
+  // Записи к экзамену сохраняются сами, пока пишешь.
+  let noteTimer = null;
+  function saveNote(el) {
+    clearTimeout(noteTimer);
+    const x = data.exams.find((e) => e.id === el.dataset.examNote);
+    if (!x) return;
+    x.note = el.value;
+    commit({ render: false });
+  }
+  document.addEventListener('input', (e) => {
+    const el = e.target;
+    if (!el.dataset || !el.dataset.examNote) return;
+    const x = data.exams.find((v) => v.id === el.dataset.examNote);
+    if (x) x.note = el.value;
+    clearTimeout(noteTimer);
+    noteTimer = setTimeout(() => saveNote(el), 800);
   });
 
   document.addEventListener('submit', (e) => {
@@ -1285,6 +1586,29 @@
       if (i >= 0) data.courses[i] = item; else data.courses.push(item);
       closeModal();
       commit();
+    }
+
+    if (kind === 'exam') {
+      const s = toMin(f.start), en = toMin(f.end);
+      if (en <= s) { toast('Конец должен быть позже начала'); return; }
+      const old = data.exams.find((x) => x.id === form.dataset.id);
+      const item = {
+        ...(old || { note: '' }),
+        id: form.dataset.id || uid(),
+        course: String(f.course || '').trim(),
+        kind: String(f.kind || '').trim() || 'Экзамен',
+        title: String(f.title || '').trim(),
+        date: f.date || '',
+        start: fmt(s),
+        end: fmt(en),
+        room: String(f.room || '').trim(),
+        teacher: String(f.teacher || '').trim()
+      };
+      const i = data.exams.findIndex((x) => x.id === item.id);
+      if (i >= 0) data.exams[i] = item; else data.exams.push(item);
+      closeModal();
+      commit();
+      toast('Сохранено');
     }
 
     if (kind === 'task') {
@@ -1352,6 +1676,7 @@
 
   // ---------------------------------------------------------------- запуск
   render();
+  loadFiles();
   setSync(syncOn() ? 'pending' : 'off');
   syncNow('pull');
 
